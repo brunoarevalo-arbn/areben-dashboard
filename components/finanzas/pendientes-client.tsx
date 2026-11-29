@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useTransition, useMemo } from 'react'
+import { useState, useTransition, useMemo, useSyncExternalStore } from 'react'
 import Link from 'next/link'
 import { debitarCheque, pagarCtaCteParcial } from '@/app/actions/compras'
 import { marcarCuotaPagada, marcarGastoPagado, efectivizarRetiro } from '@/app/actions/finanzas'
@@ -1397,7 +1397,7 @@ function grupoDeItem(it: ItemConFecha): GrupoTipoMeta {
       return { key: 'gastos', label: 'Gastos y servicios', icon: Receipt, orden: 8 }
     }
     case 'gasto_grupo': return { key: 'cargas', label: 'Cargas sociales', icon: Users, orden: 2 }
-    case 'gasto_grupo_servicio': return { key: 'servicios', label: 'Gastos y servicios', icon: Receipt, orden: 8 }
+    case 'gasto_grupo_servicio': return { key: 'gastos', label: 'Gastos y servicios', icon: Receipt, orden: 8 }
     case 'cuota_plan_afip': return { key: 'afip', label: 'Planes AFIP', icon: Receipt, orden: 3 }
     case 'cuota_prestamo': return { key: 'prestamos', label: 'Préstamos', icon: TrendingDown, orden: 4 }
     case 'cuota':
@@ -1437,20 +1437,51 @@ function Subtotal({ ars, usd }: { ars: number; usd: number }) {
   )
 }
 
+// Clave estable de cada renglón. Con el índice como key, al pagar uno y desaparecer, el de abajo
+// heredaba lo que tenía abierto (el detalle o el cuadro de «Pagar») y se podía pagar otro gasto.
+function claveDeItem(it: ItemConFecha): string {
+  switch (it.tipo) {
+    case 'cuota_tc_grupo': { const g = it.data as CuotaTcGrupo; return `tc:${g.tarjeta_id}:${g.mes_vencimiento}` }
+    case 'gasto_grupo': { const g = it.data as GastoGrupoCargas; return `cargas:${g.mes}:${g.categoria}` }
+    case 'gasto_grupo_servicio': { const g = it.data as GastoGrupoServicio; return `serv:${g.acreedor ?? g.recurrenteId}` }
+    default: return `${it.tipo}:${(it.data as { id: string }).id}`
+  }
+}
+
+// Abierto/cerrado que se acuerda entre visitas (en este navegador). En el server y en el primer
+// render vale el default; después manda lo que el usuario dejó la última vez.
+const EVENTO_PLEGADO = 'pendientes:plegado'
+function suscribirPlegado(cb: () => void) {
+  window.addEventListener(EVENTO_PLEGADO, cb)
+  window.addEventListener('storage', cb)
+  return () => { window.removeEventListener(EVENTO_PLEGADO, cb); window.removeEventListener('storage', cb) }
+}
+function usePlegado(clave: string, porDefecto: boolean): [boolean, () => void] {
+  const llave = `pendientes:abierto:${clave}`
+  const guardado = useSyncExternalStore(suscribirPlegado, () => localStorage.getItem(llave), () => null)
+  const open = guardado === '1' ? true : guardado === '0' ? false : porDefecto
+  const toggle = () => {
+    try { localStorage.setItem(llave, open ? '0' : '1') } catch {}
+    window.dispatchEvent(new Event(EVENTO_PLEGADO))
+  }
+  return [open, toggle]
+}
+
 // Grupo por tipo (Sueldos, Tarjetas, …) colapsable dentro de un bucket.
-function GrupoTipoPendiente({ meta, items, renderItem, defaultOpen }: {
+function GrupoTipoPendiente({ clave, meta, items, renderItem, defaultOpen }: {
+  clave: string
   meta: GrupoTipoMeta
   items: ItemConFecha[]
-  renderItem: (it: ItemConFecha, key: number) => React.ReactNode
+  renderItem: (it: ItemConFecha, key: string) => React.ReactNode
   defaultOpen: boolean
 }) {
-  const [open, setOpen] = useState(defaultOpen)
+  const [open, toggle] = usePlegado(clave, defaultOpen)
   const Icon = meta.icon
   const sub = items.reduce((acc, it) => { const m = montoDeItem(it); return { ars: acc.ars + m.ars, usd: acc.usd + m.usd } }, { ars: 0, usd: 0 })
   return (
     <div>
       <div
-        onClick={() => setOpen((o) => !o)}
+        onClick={toggle}
         className="px-4 py-2 flex items-center justify-between gap-2 cursor-pointer select-none hover:bg-surface-2/40 transition-colors"
       >
         <span className="flex items-center gap-2 text-xs font-medium text-fg-muted min-w-0">
@@ -1461,20 +1492,20 @@ function GrupoTipoPendiente({ meta, items, renderItem, defaultOpen }: {
         </span>
         <Subtotal ars={sub.ars} usd={sub.usd} />
       </div>
-      {open && <div className="divide-y divide-slate-800/60 border-t border-border-strong/40">{items.map((it, i) => renderItem(it, i))}</div>}
+      {open && <div className="divide-y divide-slate-800/60 border-t border-border-strong/40">{items.map((it) => renderItem(it, claveDeItem(it)))}</div>}
     </div>
   )
 }
 
 // Bucket de fecha (Vencido, Esta semana, …) colapsable, con grupos por tipo adentro.
-function BucketPendientes({ config, items, renderItem, defaultOpen, gruposAbiertos }: {
+function BucketPendientes({ clave, config, items, renderItem, defaultOpen }: {
+  clave: string
   config: { label: string; color: string; textColor: string; icon: React.ElementType }
   items: ItemConFecha[]
-  renderItem: (it: ItemConFecha, key: number) => React.ReactNode
+  renderItem: (it: ItemConFecha, key: string) => React.ReactNode
   defaultOpen: boolean
-  gruposAbiertos: boolean
 }) {
-  const [open, setOpen] = useState(defaultOpen)
+  const [open, toggle] = usePlegado(clave, defaultOpen)
   const Icon = config.icon
   // Agrupar por tipo, respetando el orden de aparición dentro del grupo (ya vienen ordenados por prioridad/fecha)
   const grupos = new Map<string, { meta: GrupoTipoMeta; items: ItemConFecha[] }>()
@@ -1488,7 +1519,7 @@ function BucketPendientes({ config, items, renderItem, defaultOpen, gruposAbiert
   return (
     <div className={cn('bg-surface border rounded-xl overflow-hidden', config.color)}>
       <div
-        onClick={() => setOpen((o) => !o)}
+        onClick={toggle}
         className={cn('px-4 py-2.5 border-b flex items-center justify-between gap-2 cursor-pointer select-none hover:bg-surface-2/30 transition-colors', config.color)}
       >
         <h2 className={cn('text-sm font-semibold flex items-center gap-2 min-w-0', config.textColor)}>
@@ -1502,7 +1533,7 @@ function BucketPendientes({ config, items, renderItem, defaultOpen, gruposAbiert
       {open && (
         <div className="divide-y divide-slate-800/40">
           {gruposOrdenados.map(({ meta, items: its }) => (
-            <GrupoTipoPendiente key={meta.key} meta={meta} items={its} renderItem={renderItem} defaultOpen={gruposAbiertos} />
+            <GrupoTipoPendiente key={meta.key} clave={`${clave}:${meta.key}`} meta={meta} items={its} renderItem={renderItem} defaultOpen />
           ))}
         </div>
       )}
@@ -1766,7 +1797,7 @@ export function PendientesClient({
     FUTURO: visibles.filter((i) => i.grupo === 'FUTURO' && i.tipo !== 'instrumento'),
   }
 
-  function renderItem(it: ItemConFecha, key: number) {
+  function renderItem(it: ItemConFecha, key: string) {
     if (it.tipo === 'cheque') {
       return <ChequeItem
         key={key}
@@ -1930,15 +1961,17 @@ export function PendientesClient({
           ESTE_MES: { label: 'Este mes', color: 'border-border-strong', textColor: 'text-fg-muted', icon: Clock },
           FUTURO: { label: 'Próximos meses', color: 'border-border-strong/60', textColor: 'text-fg-muted', icon: Clock },
         }[grupo]
-        // Bucket abierto para lo urgente (vencido / esta semana); grupos de tipo abiertos solo en vencidos.
+        // Solo «Esta semana» arranca abierto: es lo que hay que mirar. «Vencidos» va arriba pero
+        // cerrado, porque ahí también cae deuda que se paga cuando se puede (decisión de Darío, 29-nov).
+        // Lo que cada uno abre o cierra queda guardado (usePlegado).
         return (
           <BucketPendientes
             key={grupo}
+            clave={grupo}
             config={config}
             items={its}
             renderItem={renderItem}
-            defaultOpen={grupo === 'VENCIDO' || grupo === 'ESTA_SEMANA'}
-            gruposAbiertos={grupo === 'VENCIDO'}
+            defaultOpen={grupo === 'ESTA_SEMANA'}
           />
         )
       })}
@@ -1948,9 +1981,9 @@ export function PendientesClient({
         <BucketPendientes
           config={{ label: 'Cuenta corriente', color: 'border-info-bd', textColor: 'text-info', icon: Wallet }}
           items={itemsCC}
+          clave="CC"
           renderItem={renderItem}
           defaultOpen={false}
-          gruposAbiertos
         />
       )}
 
