@@ -15,10 +15,11 @@ import { cn } from '@/lib/utils'
 import {
   Plus, Trash2, FileText, Pencil,
   Receipt, Printer, PiggyBank, BadgeCheck, ChevronDown, DollarSign,
-  Users,
+  Users, RefreshCw,
 } from 'lucide-react'
 import { NominaForm } from './nomina-form'
 import { LiquidacionMasivaModal } from './liquidacion-masiva-modal'
+import { ActualizarNominasModal } from './actualizar-nominas-modal'
 
 export interface EmpleadoBasico {
   id: string
@@ -402,6 +403,7 @@ export function NominaClient({ nominas, empleados, aportes, mes, horasExtrasMes,
   const [imprimirTodos, setImprimirTodos] = useState(false)
   const [cajaOpen, setCajaOpen] = useState(false)
   const [liqMasivaOpen, setLiqMasivaOpen] = useState(false)
+  const [actualizarOpen, setActualizarOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
 
   // Quick action: ?nuevo=1 abre el modal de nueva nómina automáticamente
@@ -601,6 +603,16 @@ export function NominaClient({ nominas, empleados, aportes, mes, horasExtrasMes,
             <Users className="w-4 h-4" />
             Liquidación masiva
           </Button>
+          {nominas.length > 0 && (
+            <Button
+              variant="secondary"
+              onClick={() => setActualizarOpen(true)}
+              title="Sumar a las nóminas ya hechas las horas extras aprobadas después y los cambios de ficha"
+            >
+              <RefreshCw className="w-4 h-4" />
+              Actualizar nóminas
+            </Button>
+          )}
           <Button onClick={() => setModalOpen(true)} title="Crear una nómina completa con todos los detalles">
             <Plus className="w-4 h-4" />
             Nueva nómina
@@ -767,6 +779,10 @@ export function NominaClient({ nominas, empleados, aportes, mes, horasExtrasMes,
           horasExtrasMes={horasExtrasMes}
           onClose={() => setLiqMasivaOpen(false)}
         />
+      </Modal>
+
+      <Modal open={actualizarOpen} onOpenChange={setActualizarOpen} title={`Actualizar nóminas — ${formatMonth(mes)}`} className="max-w-2xl">
+        {actualizarOpen && <ActualizarNominasModal mes={mes} onClose={() => setActualizarOpen(false)} />}
       </Modal>
 
       <Modal open={imprimirTodos} onOpenChange={setImprimirTodos} title={`Imprimir recibos — ${formatMonth(mes)}`} className="max-w-2xl">
