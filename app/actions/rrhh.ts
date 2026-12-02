@@ -176,11 +176,11 @@ export async function deleteHoraExtra(id: string) {
 // liquidación hasta que se aprueba acá y se le pone el porcentaje.
 
 /** Aprueba una o varias cargas, todas al mismo porcentaje. */
-export async function aprobarHorasExtras(ids: string[], porcentaje: number) {
+export async function aprobarHorasExtras(ids: string[], porcentaje: number): Promise<{ error: string | null; avisos: string[] }> {
   const user = await requireUser()
-  if (!ids.length) return 'No hay nada seleccionado.'
+  if (!ids.length) return { error: 'No hay nada seleccionado.', avisos: [] }
   if (!Number.isFinite(porcentaje) || porcentaje < 0 || porcentaje > 200) {
-    return 'El porcentaje tiene que estar entre 0 y 200.'
+    return { error: 'El porcentaje tiene que estar entre 0 y 200.', avisos: [] }
   }
 
   const supabase = await createClient()
@@ -196,12 +196,17 @@ export async function aprobarHorasExtras(ids: string[], porcentaje: number) {
     .in('id', ids)
     // Una carga ya liquidada no se re-aprueba: tocarle el % movería un neto ya pagado.
     .is('incluido_en_nomina_id', null)
-  if (error) return error.message
+  if (error) return { error: error.message, avisos: [] }
+
+  // Si el mes ya tiene nómina sin pagar, las horas se suman ahí en el momento (Bruno, 2-dic).
+  // Import dinámico: nomina-actualizar usa updateNomina de este archivo.
+  const { sumarHorasAprobadasANominas } = await import('./nomina-actualizar')
+  const avisos = await sumarHorasAprobadasANominas(ids)
 
   revalidatePath('/rrhh/horas-extras')
   revalidatePath('/rrhh/nomina')
   revalidatePath('/rrhh/empleados')
-  return null
+  return { error: null, avisos }
 }
 
 /** Rechaza una carga. El motivo lo ve el empleado en su link. */

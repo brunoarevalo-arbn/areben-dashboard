@@ -15,6 +15,7 @@
 import { createClient, requireUser } from '@/lib/supabase/server'
 import { calcularNomina as calcNominaPuro, type AporteConfig } from '@/lib/calc/nomina'
 import { formatHoras } from '@/lib/horas'
+import { formatMonth } from '@/lib/utils'
 import { updateNomina } from './rrhh'
 
 export interface CambioNomina {
@@ -39,7 +40,7 @@ const r2 = (n: number) => Math.round(n * 100) / 100
 const pesos = (n: number) => '$' + r2(n).toLocaleString('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
 const hs = (n: number) => formatHoras(n)
 
-async function armar(mes: string) {
+async function armar(mes: string, opts: { empleadoIds?: string[]; soloHoras?: boolean } = {}) {
   const supabase = await createClient()
   const desde = `${mes}-01`
   const f = new Date(desde + 'T00:00:00')
@@ -54,10 +55,13 @@ async function armar(mes: string) {
   ])
 
   const salida: { vista: ActualizacionNomina; form: FormData | null }[] = []
+  const pagadas: string[] = []
 
   for (const n of nominas ?? []) {
     const emp = n.empleado
-    if (!emp || n.estado === 'PAGADO') continue
+    if (opts.empleadoIds && !opts.empleadoIds.includes(n.empleado_id)) continue
+    if (!emp) continue
+    if (n.estado === 'PAGADO') { pagadas.push(n.empleado_id); continue }
     const esBlanco = emp.tipo_empleado === 'BLANCO'
     const nombre = `${emp.apellido}, ${String(emp.nombre).trim()}`
 
@@ -85,7 +89,7 @@ async function armar(mes: string) {
     let basico = Number(n.sueldo_basico)
     let valorHora = Number(n.valor_hora)
     let comida = Number(n.comida)
-    if (!esBlanco) {
+    if (!esBlanco && !opts.soloHoras) {
       if (Math.abs(Number(emp.sueldo_basico) - basico) > 0.009) {
         cambios.push({ concepto: 'Básico (ficha)', antes: pesos(basico), despues: pesos(Number(emp.sueldo_basico)) })
         basico = Number(emp.sueldo_basico)
@@ -95,7 +99,7 @@ async function armar(mes: string) {
         comida = Number(emp.monto_comidas ?? 0)
       }
     }
-    if (Number(emp.valor_hora) > 0 && Math.abs(Number(emp.valor_hora) - valorHora) > 0.009) {
+    if (!opts.soloHoras && Number(emp.valor_hora) > 0 && Math.abs(Number(emp.valor_hora) - valorHora) > 0.009) {
       cambios.push({ concepto: 'Valor hora (ficha)', antes: pesos(valorHora), despues: pesos(Number(emp.valor_hora)) })
       valorHora = Number(emp.valor_hora)
     }
@@ -169,7 +173,7 @@ async function armar(mes: string) {
   }
 
   salida.sort((a, b) => a.vista.empleado.localeCompare(b.vista.empleado))
-  return salida
+  return Object.assign(salida, { pagadas, nominasEmpleados: new Set((nominas ?? []).map((n) => n.empleado_id as string)) })
 }
 
 export async function previsualizarActualizacionNominas(mes: string): Promise<ActualizacionNomina[]> {
@@ -202,4 +206,42 @@ export async function aplicarActualizacionNominas(
     else actualizadas++
   }
   return { actualizadas, errores }
+}
+
+/**
+ * Al APROBAR horas extras (Bruno, 2-dic: «está desconectado autorizar horas extras con la
+ * nómina»): si el mes de esas horas ya tiene nómina sin pagar, se le suman en el momento, por el
+ * mismo `updateNomina`. Sólo horas: un cambio de ficha ⛔ viaja colgado de una aprobación.
+ * Si la nómina ya está pagada, las horas quedan aprobadas afuera y se avisa.
+ */
+export async function sumarHorasAprobadasANominas(ids: string[]): Promise<string[]> {
+  await requireUser()
+  if (!ids.length) return []
+  const supabase = await createClient()
+  const { data: regs } = await supabase.from('horas_extras_registros')
+    .select('empleado_id, fecha').in('id', ids).eq('estado', 'APROBADA').is('incluido_en_nomina_id', null)
+  const porMes = new Map<string, Set<string>>()
+  for (const r of regs ?? []) {
+    const mes = String(r.fecha).slice(0, 7)
+    if (!porMes.has(mes)) porMes.set(mes, new Set())
+    porMes.get(mes)!.add(r.empleado_id as string)
+  }
+
+  const avisos: string[] = []
+  for (const [mes, emps] of porMes) {
+    const plan = await armar(mes, { empleadoIds: [...emps], soloHoras: true })
+    for (const p of plan) {
+      if (!p.form) { avisos.push(`${p.vista.empleado}: ${p.vista.bloqueo}`); continue }
+      const err = await updateNomina(p.vista.nominaId, null, p.form)
+      if (err) avisos.push(`${p.vista.empleado}: no se pudo sumar a la nómina (${err}). Probá con «Actualizar nóminas».`)
+      else avisos.push(`Se sumó a la nómina de ${p.vista.empleado} (${formatMonth(mes)}): neto ${pesos(p.vista.netoAntes)} → ${pesos(p.vista.netoDespues)}.`)
+    }
+    if (plan.pagadas.length) {
+      const { data: e } = await supabase.from('empleados').select('nombre, apellido').in('id', plan.pagadas)
+      for (const x of e ?? []) {
+        avisos.push(`${x.apellido}, ${String(x.nombre).trim()}: la nómina de ${formatMonth(mes)} ya está pagada, las horas quedan aprobadas pero afuera.`)
+      }
+    }
+  }
+  return avisos
 }

@@ -107,6 +107,7 @@ function PanelPendientes({
   const [seleccion, setSeleccion] = useState<Set<string>>(new Set())
   const [porcentaje, setPorcentaje] = useState<number>(PORCENTAJE_DEFAULT)
   const [error, setError] = useState<string | null>(null)
+  const [avisos, setAvisos] = useState<string[]>([])
   const [rechazando, setRechazando] = useState<HoraExtraRegistro | null>(null)
   const [guardando, startGuardar] = useTransition()
 
@@ -131,18 +132,24 @@ function PanelPendientes({
 
   function aprobar(ids: string[]) {
     setError(null)
+    setAvisos([])
     startGuardar(async () => {
       const r = await aprobarHorasExtras(ids, porcentaje)
-      if (r) setError(r)
-      else setSeleccion(new Set())
+      if (r.error) setError(r.error)
+      else { setSeleccion(new Set()); setAvisos(r.avisos) }
     })
   }
 
   if (!pendientes.length) {
     return (
-      <p className="text-sm text-fg-soft py-8 text-center">
-        No hay nada esperando aprobación.
-      </p>
+      <div className="py-8 text-center space-y-2">
+        <p className="text-sm text-fg-soft">No hay nada esperando aprobación.</p>
+        {avisos.length > 0 && (
+          <ul className="text-sm text-green-700 space-y-0.5">
+            {avisos.map((a, i) => <li key={i}>{a}</li>)}
+          </ul>
+        )}
+      </div>
     )
   }
 
@@ -180,6 +187,11 @@ function PanelPendientes({
       </div>
 
       {error && <p className="text-sm text-danger">{error}</p>}
+      {avisos.length > 0 && (
+        <ul className="text-sm text-green-700 space-y-0.5">
+          {avisos.map((a, i) => <li key={i}>{a}</li>)}
+        </ul>
+      )}
 
       {grupos.map(([empleadoId, registros]) => {
         const emp = porEmpleado.get(empleadoId)
